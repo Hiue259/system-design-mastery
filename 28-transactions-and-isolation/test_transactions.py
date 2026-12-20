@@ -70,6 +70,49 @@ class TransactionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             Database({}).begin(9)
 
+    def test_a_finished_transaction_rejects_every_operation(self) -> None:
+        def make_committed():
+            db = Database({"seats": 1})
+            txn = db.begin(SNAPSHOT)
+            txn.put("seats", 0)
+            txn.commit()
+            return txn
+
+        def make_rolled_back():
+            db = Database({"seats": 1})
+            txn = db.begin(SNAPSHOT)
+            txn.put("seats", 0)
+            txn.rollback()
+            return txn
+
+        def make_conflicted():
+            db = Database({"seats": 1})
+            first, second = db.begin(SNAPSHOT), db.begin(SNAPSHOT)
+            first.put("seats", 0)
+            second.put("seats", 2)
+            first.commit()
+            with self.assertRaises(Conflict):
+                second.commit()
+            return second
+
+        for label, factory in (
+            ("commit", make_committed),
+            ("rollback", make_rolled_back),
+            ("conflict", make_conflicted),
+        ):
+            txn = factory()
+            ops = (
+                ("get", lambda: txn.get("seats")),
+                ("scan", lambda: txn.scan("s")),
+                ("put", lambda: txn.put("seats", 99)),
+                ("commit", txn.commit),
+                ("rollback", txn.rollback),
+            )
+            for op_name, op in ops:
+                with self.subTest(after=label, op=op_name):
+                    with self.assertRaisesRegex(RuntimeError, "already finished"):
+                        op()
+
 
 class ConflictTest(unittest.TestCase):
     def test_the_second_writer_of_a_key_is_refused_and_saves_nothing(self) -> None:

@@ -85,19 +85,27 @@ class Transaction:
         self._writes: dict[str, Any] = {}  # private until commit, so rollback just drops them
         self._read_keys: set[str] = set()
         self._scanned: list[str] = []
+        self._finished = False
+
+    def _require_open(self) -> None:
+        if self._finished:
+            raise RuntimeError("transaction has already finished")
 
     def get(self, key: str) -> Any:
+        self._require_open()
         self._read_keys.add(key)
         return self._see(key)
 
     def scan(self, prefix: str) -> dict[str, Any]:
         """Every key that starts with `prefix`, like SELECT ... WHERE. Skips missing values."""
+        self._require_open()
         self._scanned.append(prefix)  # remember the question, not only the rows it returned
         keys = {key for txn in self.db.active for key in txn._writes} | set(self.db.keys())
         found = {key: self._see(key) for key in sorted(keys) if key.startswith(prefix)}
         return {key: value for key, value in found.items() if value is not None}
 
     def put(self, key: str, value: Any) -> None:
+        self._require_open()
         self._writes[key] = value
 
     def _see(self, key: str) -> Any:
@@ -111,6 +119,8 @@ class Transaction:
         return self.db.read(key, self.start if old else self.db.last_commit)
 
     def commit(self) -> None:
+        self._require_open()
+        self._finished = True
         self.db.active.remove(self)
         if self._must_refuse():
             raise Conflict("data this transaction used has changed since it began; run it again")
@@ -118,6 +128,8 @@ class Transaction:
             self.db.save(self._writes)
 
     def rollback(self) -> None:
+        self._require_open()
+        self._finished = True
         self.db.active.remove(self)
 
     def _must_refuse(self) -> bool:
